@@ -282,7 +282,7 @@ export function useLiveVoice(
             if (endVoice) send({ type: 'session.close' });
           } catch {
             if (!endVoice) fail('Could not return the game action to live voice. Connect again to continue.');
-            if (!endVoice) return;
+            return;
           } finally {
             if (endVoice) {
               stop();
@@ -297,7 +297,13 @@ export function useLiveVoice(
           if (message && !stale) setReply(message);
           answered = true;
         }
-        if (answered) send({ type: 'response.create' });
+        if (answered) {
+          try {
+            send({ type: 'response.create' });
+          } catch {
+            fail('Live voice disconnected before it could finish the reply. Connect again to continue.');
+          }
+        }
       };
 
       await peer.setLocalDescription(await peer.createOffer());
