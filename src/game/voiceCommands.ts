@@ -118,7 +118,7 @@ export function colIndexToLetter(index: number): string {
 
 const spokenRow = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen';
 const phoneticColumns = 'alfa bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu'.split(' ');
-const spokenTilePattern = new RegExp(`\\b([a-z]{1,2})(?:\\s*-?\\s*(\\d{1,2})|[\\s-]+(${spokenRow}))\\b`, 'g');
+const spokenTilePattern = new RegExp(`\\b([a-z](?:[\\s-]?[a-z])?)(?:\\s*-?\\s*(\\d{1,2})|[\\s-]+(${spokenRow}))\\b`, 'g');
 const spelledColumnPattern = new RegExp(`\\b(?:vee|bee)(?=[\\s-]+(?:\\d{1,2}|${spokenRow})\\b)`, 'g');
 const phoneticTilePattern = new RegExp(`\\b(?:([a-z]) (?:as in|for) )?(${phoneticColumns.join('|')}) (\\d{1,2}|${spokenRow})\\b`, 'g');
 const commonColumnWords = new Set(['ah', 'am', 'an', 'as', 'at', 'be']);
@@ -146,7 +146,7 @@ export function readSpokenTiles(transcript: string): string[] {
     const [literal, column, digits, word] = match;
     const prefix = plainText.slice(0, match.index);
     if (commonColumnWords.has(column) && /\s/.test(literal) && !/\b(?:to|at|on|tile|cell|from)\s*$/.test(prefix)) continue;
-    add(column, digits ?? word);
+    add(column.replace(/[ -]/g, ''), digits ?? word);
   }
   return [...tiles];
 }

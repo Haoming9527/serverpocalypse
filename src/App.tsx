@@ -29,9 +29,9 @@ const ARROWS: Record<string, TowerMoveDirection> = {
 
 const coordinate = (x: number, y: number) => `${colIndexToLetter(x)}${y + 1}`;
 const parseToolTile = (tile: unknown) => {
-  const match = typeof tile === 'string' ? tile.trim().match(/^([a-z]{1,2})\s*(\d{1,2})$/i) : null;
+  const match = typeof tile === 'string' ? tile.trim().match(/^([a-z](?:[ -]?[a-z])?)\s*(\d{1,2})$/i) : null;
   if (!match) return null;
-  const x = colLetterToIndex(match[1]);
+  const x = colLetterToIndex(match[1].replace(/-/g, ''));
   const y = Number(match[2]) - 1;
   return x >= 0 && x < GRID_COLS && y >= 0 && y < GRID_ROWS ? { x, y } : null;
 };
@@ -253,8 +253,7 @@ export default function App() {
     }
     commit(next);
     const tile = coordinate(Math.floor(next.hero.targetX / CELL_SIZE), Math.floor(next.hero.targetY / CELL_SIZE));
-    report(`Tower #1 moving to ${tile}.`);
-    return { ok: true, number: STARTER_TOWER_NUMBER, tile, moving: true };
+    return { ...report(`Tower #1 moving to ${tile}.`), number: STARTER_TOWER_NUMBER, tile, moving: true };
   }, [commit, report]);
 
   const moveNumbered = useCallback((number: number, destination: TowerMoveDirection | { x: number; y: number }) => {

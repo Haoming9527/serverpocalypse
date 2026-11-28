@@ -40,6 +40,7 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled, c
   const transcript = (liveTranscript || heard).trim();
   const basicMicError = lastError || (!isSupported ? 'Speech recognition is unavailable here. You can type commands below.' : '');
   const liveActive = live.status !== 'idle';
+  const commandFeedback = live.status === 'listening' && live.reply ? null : feedback;
   const microphoneState = live.status === 'connecting' ? 'Connecting microphone' : live.status === 'listening' ? 'Live agent listening' : !isSupported ? 'Mic off'
     : !isListening ? 'Mic off'
     : voicePhase === 'processing' ? 'Processing'
@@ -96,7 +97,7 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled, c
         <span className="mic-icon" aria-hidden="true" />
         {isListening ? 'Stop listening' : 'Use basic voice commands'}
       </button>
-      {(transcript || feedback || basicMicError) && (
+      {(transcript || commandFeedback || basicMicError) && (
         <div className="voice-readout">
           {transcript && (
             <>
@@ -104,9 +105,9 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled, c
               <div className="readout-transcript">“{transcript}”</div>
             </>
           )}
-          {feedback && (
-            <div className={feedback.ok ? 'readout-result' : 'readout-result readout-result--error'} role="status">
-              {feedback.message}
+          {commandFeedback && (
+            <div className={commandFeedback.ok ? 'readout-result' : 'readout-result readout-result--error'} role="status">
+              {commandFeedback.message}
             </div>
           )}
           {basicMicError && <p className="voice-error" role="status">{basicMicError}</p>}

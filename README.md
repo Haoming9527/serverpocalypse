@@ -26,10 +26,11 @@ numbers until sold or destroyed.
 If you leave something out, the agent asks a short question. Answer directly
 without repeating the original request. The panel displays the spoken reply.
 
-The live agent uses GPT-Live-1.1. Set `OPENAI_API_KEY` in `.env.local` for
-Vite or in the Vercel project environment. Existing `VITE_OPENAI_API_KEY`
-settings also work as a server-only fallback. Use localhost or HTTPS. Restrict
-access to deployments with a live key because visitors can start billable sessions.
+The live agent uses Inworld Realtime with Inworld speech recognition and
+synthesis and a routed GPT-4o mini model. Set the server-only
+`INWORLD_API_KEY` in `.env.local` for Vite or in the Vercel project environment.
+Use localhost or HTTPS. Restrict access to deployments with a live key because
+visitors can start billable sessions.
 Basic voice, typed commands, and on-screen controls are available without live voice.
 
 1. Select **Play demo** to open the battlefield.
