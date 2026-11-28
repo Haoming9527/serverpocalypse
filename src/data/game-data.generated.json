@@ -1,7 +1,7 @@
 {
   "schema": "serverpocalypse/game-data-bundle",
   "version": "single-player-v1",
-  "contentHash": "9e6a61e93eec823a9f052165f5637ff5dd0513f20365d2e9634144d2caa92411",
+  "contentHash": "7753bc29ab546120983536b44c0c0fec470ad67172ee7c23f8703c1fa30fe834",
   "sources": {
     "map": "map.json",
     "economy": "economy.json",
@@ -17,7 +17,7 @@
       "cellSize": 36,
       "gridCols": 66,
       "gridRows": 14,
-      "viewportCols": 32,
+      "viewportCols": 24,
       "hudSlotHeight": 116,
       "footerHeight": 292,
       "footerGridMinWidth": 1120,

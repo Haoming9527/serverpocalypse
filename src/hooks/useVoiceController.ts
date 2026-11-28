@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { parseVoiceCommand, type VoiceCommand } from '../game/voiceCommands';
+import { isLatinTranscript, parseVoiceCommand, type VoiceCommand } from '../game/voiceCommands';
 
 export { colIndexToLetter, colLetterToIndex, parseVoiceCommand } from '../game/voiceCommands';
 export type { VoiceCommand } from '../game/voiceCommands';
@@ -82,20 +82,23 @@ function listenInBrowser(Recognition: SpeechRecognitionConstructor, capture: Voi
       session.onresult = ({ resultIndex, results }) => {
         if (signal.aborted) return;
         const interim: string[] = [];
+        let invalidInterim = false;
 
         for (let i = resultIndex; i < results.length; i++) {
           const result = results[i];
           const transcript = result[0]?.transcript.trim();
           if (!transcript) continue;
           if (!result.isFinal) {
-            interim.push(transcript);
+            if (isLatinTranscript(transcript)) interim.push(transcript);
+            else invalidInterim = true;
           } else if (i >= nextFinalIndex) {
             nextFinalIndex = i + 1;
             onTranscript(transcript);
           }
         }
 
-        if (!signal.aborted && interim.length) onInterim(interim.join(' '));
+        if (!signal.aborted && invalidInterim) onInterim('');
+        else if (!signal.aborted && interim.length) onInterim(interim.join(' '));
       };
       session.onerror = ({ error }) => {
         if (signal.aborted || error === 'no-speech') return;
@@ -170,15 +173,16 @@ export function useVoiceController(
       },
       onTranscript: transcript => {
         if (session.signal.aborted) return;
-        const command = parseVoiceCommand(transcript);
+        const validTranscript = isLatinTranscript(transcript) ? transcript : '';
+        const command = parseVoiceCommand(validTranscript);
         setLiveTranscript('');
         setVoicePhase('done');
         clearTimeout(doneTimerRef.current);
         doneTimerRef.current = setTimeout(() => {
           setVoicePhase(phase => phase === 'done' ? 'listening' : phase);
         }, 600);
-        callbacksRef.current.onFinalTranscript?.(transcript, Boolean(command));
-        if (command && !session.signal.aborted) callbacksRef.current.onCommand(command, transcript);
+        callbacksRef.current.onFinalTranscript?.(validTranscript, Boolean(command));
+        if (command && !session.signal.aborted) callbacksRef.current.onCommand(command, validTranscript);
       },
       onError: message => {
         if (session.signal.aborted) return;

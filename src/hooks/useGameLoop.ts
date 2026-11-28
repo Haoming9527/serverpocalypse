@@ -5,8 +5,7 @@ import { tickGame } from '../game/engine';
 export function useGameLoop(
   stateRef: React.MutableRefObject<GameState>,
   publishSnapshot: (state: GameState) => void,
-  canvasRef: React.RefObject<HTMLCanvasElement>,
-  renderFn: (ctx: CanvasRenderingContext2D, state: GameState, time: number) => void,
+  renderFn: (state: GameState, time: number) => void,
 ) {
   const rafRef = useRef<number>(0);
   const lastTimeRef = useRef<number>(0);
@@ -19,12 +18,11 @@ export function useGameLoop(
     const newState = tickGame(stateRef.current, delta);
     stateRef.current = newState;
 
-    const ctx = canvasRef.current?.getContext('2d');
-    if (ctx) renderFn(ctx, newState, timeRef.current);
+    renderFn(newState, timeRef.current);
     publishSnapshot(newState);
 
     rafRef.current = requestAnimationFrame(loop);
-  }, [renderFn, publishSnapshot, stateRef, canvasRef]);
+  }, [renderFn, publishSnapshot, stateRef]);
 
   const start = useCallback(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);

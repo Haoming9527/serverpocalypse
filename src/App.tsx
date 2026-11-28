@@ -13,11 +13,12 @@ import {
   relocateTower, sellTower, startWave, upgradeTower,
 } from './game/engine';
 import { renderGame } from './game/renderer';
+import type { Battlefield3D } from './game/battlefield3d';
 import { PLAYER_TOWER_TYPES, type GameState, type TowerMoveDirection, type PlayerTowerType } from './game/types';
 import { useGameLoop } from './hooks/useGameLoop';
 import { colIndexToLetter, parseVoiceCommand, type VoiceCommand, useVoiceController } from './hooks/useVoiceController';
 import { useLiveVoice } from './hooks/useLiveVoice';
-import { colLetterToIndex, liveTileIssue } from './game/voiceCommands';
+import { colLetterToIndex, ENGLISH_REPEAT, isLatinTranscript, liveTileIssue } from './game/voiceCommands';
 
 const MAX_CAM_X = MAP_W - VIEWPORT_W;
 const MAP_SCROLL_STEP = CELL_SIZE * 8;
@@ -29,8 +30,14 @@ const ARROWS: Record<string, TowerMoveDirection> = {
 const coordinate = (x: number, y: number) => `${colIndexToLetter(x)}${y + 1}`;
 const parseToolTile = (tile: unknown) => {
   const match = typeof tile === 'string' ? tile.trim().match(/^([a-z]{1,2})\s*(\d{1,2})$/i) : null;
-  return match ? { x: colLetterToIndex(match[1]), y: Number(match[2]) - 1 } : null;
+  if (!match) return null;
+  const x = colLetterToIndex(match[1]);
+  const y = Number(match[2]) - 1;
+  return x >= 0 && x < GRID_COLS && y >= 0 && y < GRID_ROWS ? { x, y } : null;
 };
+const playerTowerTypeFor = (value: unknown) => typeof value === 'string'
+  ? PLAYER_TOWER_TYPES.find(type => TOWER_DEFS[type].name.toLowerCase() === value.trim().toLowerCase())
+  : undefined;
 const canGiveOrders = (state: GameState) => state.phase === 'wave_complete' || state.phase === 'playing';
 const clampCamera = (x: number) => Math.max(0, Math.min(MAX_CAM_X, x));
 const cameraForCell = (cameraX: number, col: number) => {
@@ -41,6 +48,9 @@ const cameraForCell = (cameraX: number, col: number) => {
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const labelsRef = useRef<HTMLCanvasElement>(null);
+  const boardView = useRef<Battlefield3D | null>(null);
+  const fallbackContext = useRef<CanvasRenderingContext2D | null>(null);
   const [snapshot, setSnapshot] = useState(createInitialState);
   const stateRef = useRef(snapshot);
   const lastSnapshotRef = useRef(0);
@@ -62,14 +72,41 @@ export default function App() {
     }
   }, []);
 
-  const renderFrame = useCallback((ctx: CanvasRenderingContext2D, state: GameState, time: number) => {
-    renderGame(ctx, state, hoveredCellRef.current, time);
+  const renderFrame = useCallback((state: GameState, time: number) => {
+    const view = boardView.current;
+    if (view) view.render(state, hoveredCellRef.current, time);
+    else if (fallbackContext.current) renderGame(fallbackContext.current, state, hoveredCellRef.current, time);
   }, []);
 
-  const { start, stop } = useGameLoop(stateRef, publishFrame, canvasRef, renderFrame);
+  const { start, stop } = useGameLoop(stateRef, publishFrame, renderFrame);
   useEffect(() => {
+    const canvas = canvasRef.current;
+    const labels = labelsRef.current;
+    if (!canvas || !labels) return;
+    labels.width = CANVAS_W;
+    labels.height = CANVAS_H;
+    fallbackContext.current = labels.getContext('2d');
+    let disposed = false;
+    canvas.dataset.renderer = 'loading';
+    void import('./game/battlefield3d').then(({ createBattlefield3D }) => {
+      if (disposed) return;
+      boardView.current = createBattlefield3D(canvas, labels, stateRef.current);
+      fallbackContext.current = null;
+      canvas.dataset.renderer = '3d';
+    }).catch(() => {
+      if (disposed) return;
+      labels.width = CANVAS_W;
+      labels.height = CANVAS_H;
+      canvas.dataset.renderer = '2d';
+    });
     start();
-    return stop;
+    return () => {
+      disposed = true;
+      stop();
+      boardView.current?.dispose();
+      boardView.current = null;
+      fallbackContext.current = null;
+    };
   }, [start, stop]);
 
   const panMap = useCallback((delta: number) => {
@@ -125,12 +162,16 @@ export default function App() {
   const restartPending = useRef(false);
   const latestLiveWords = useRef('');
 
-  const selectBuild = useCallback((type: PlayerTowerType) => {
+  const selectBuild = useCallback((type: PlayerTowerType, toggle = true) => {
     const state = stateRef.current;
-    if (!canGiveOrders(state) || state.gold < TOWER_DEFS[type].cost) return;
-    const selectedTowerType = state.selectedTowerType === type ? null : type;
-    commit({ ...state, selectedTowerType, selectedTowerId: null });
-    if (selectedTowerType) report(`Choose an empty tile on your side to build a ${TOWER_DEFS[type].name}.`);
+    const def = TOWER_DEFS[type];
+    if (!canGiveOrders(state)) return report('Open or resume the battlefield to choose a tower.', false);
+    if (state.gold < def.cost) return report(`${def.name} costs ${def.cost} gold. You have ${state.gold} gold.`, false);
+    const selectedTowerType = toggle && state.selectedTowerType === type ? null : type;
+    if (state.selectedTowerType !== selectedTowerType || state.selectedTowerId !== null) {
+      commit({ ...state, selectedTowerType, selectedTowerId: null });
+    }
+    return report(selectedTowerType ? `${def.name} selected. Choose an empty tile in your build zone.` : 'Placement cancelled.');
   }, [commit, report]);
 
   const build = useCallback((type: PlayerTowerType, x: number, y: number) => {
@@ -241,8 +282,9 @@ export default function App() {
   }, [moveSelected, orderMecha, report]);
 
   const startDemo = useCallback(() => {
-    if (stateRef.current.phase !== 'menu') return;
+    if (stateRef.current.phase !== 'menu') return false;
     commit({ ...stateRef.current, phase: 'wave_complete' });
+    return true;
   }, [commit]);
 
   const restart = useCallback(() => {
@@ -300,9 +342,10 @@ export default function App() {
   const sell = useCallback((id: string) => {
     const state = stateRef.current;
     if (!canGiveOrders(state)) return report('Resume the battlefield before selling a tower.', false);
+    const tower = state.towers.find(item => item.id === id);
     const next = sellTower(state, id);
     commit(next);
-    return next !== state ? report(`Tower sold for ${next.gold - state.gold} gold.`) : report('That tower could not be sold.', false);
+    return next !== state ? report(`Tower #${tower?.number} removed. Refunded ${next.gold - state.gold} gold.`) : report('That tower could not be removed.', false);
   }, [commit, report]);
 
   const deploy = useCallback((id: Parameters<typeof deployAttackPackage>[1]) => {
@@ -332,6 +375,13 @@ export default function App() {
         const destination = { x: command.gridX, y: command.gridY };
         return command.towerNumber === undefined ? moveSelected(destination) : moveNumbered(command.towerNumber, destination);
       }
+      case 'towerRemove': {
+        const target = command.target;
+        if ('number' in target && target.number === STARTER_TOWER_NUMBER) return report('Tower #1 is your permanent mobile defense.', false);
+        const tower = state.towers.find(item => item.owner === 'player' && ('number' in target
+          ? item.number === target.number : item.gridX === target.gridX && item.gridY === target.gridY));
+        return tower ? sell(tower.id) : report('No built tower matches that number or tile.', false);
+      }
       case 'heroMove':
         return orderMecha((command.gridX + 0.5) * CELL_SIZE, (command.gridY + 0.5) * CELL_SIZE);
       case 'heroNudge':
@@ -357,9 +407,14 @@ export default function App() {
         clearSelection();
         return report('Tower selection cleared.');
     }
-  }, [build, clearSelection, deploy, moveNumbered, moveSelected, orderMecha, pause, report, resume, scrollMap, selectPlacedTower, startNextWave, upgrade]);
+  }, [build, clearSelection, deploy, moveNumbered, moveSelected, orderMecha, pause, report, resume, scrollMap, selectPlacedTower, sell, startNextWave, upgrade]);
 
   const onTranscript = useCallback((transcript: string, matched: boolean) => {
+    if (!isLatinTranscript(transcript)) {
+      setHeard('');
+      report(ENGLISH_REPEAT, false);
+      return;
+    }
     setHeard(transcript);
     if (!matched) report('Command not recognized. Try “Move tower right.”', false);
   }, [report]);
@@ -371,23 +426,32 @@ export default function App() {
     setHeard(text);
     setFeedback(null);
   };
-  const runLiveTool = (name: string, input: unknown, spokenTiles: readonly string[]) => {
+  const runLiveTool = (name: string, input: unknown, referenceTiles: readonly string[]) => {
     const state = stateRef.current;
-    const args = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+    const args = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    const clarifyTile = (tile: string | null) => {
+      const question = liveTileIssue(tile, referenceTiles);
+      return question ? { ...report(question, false), needs_clarification: true } : null;
+    };
     if (name === 'get_game_status') return {
       phase: state.phase, wave: state.wave, speed: state.gameSpeed, gold: state.gold, attack_energy: state.offenseResource,
       your_core_health: state.playerBaseHp, rival_core_health: state.opponentBaseHp,
+      selected_build_type: state.selectedTowerType ? TOWER_DEFS[state.selectedTowerType].name.toLowerCase() : null,
       counterattacks: Object.values(ATTACK_PACKAGE_DEFS).map(pack => ({
         id: pack.id, name: pack.name, cost: pack.cost, cooldown_ms: state.attackCooldowns[pack.id],
       })),
     };
     if (name === 'control_match') {
       switch (args.action) {
+        case 'play': return startDemo()
+          ? report('Demo ready. Start wave 1 when your defenses are ready.')
+          : report('The demo is already open.', false);
         case 'start': return startNextWave();
         case 'pause': return pause();
         case 'resume': return resume();
         case 'speed': return setSpeed(typeof args.speed === 'number' ? args.speed : 0);
         case 'restart':
+          if (state.phase === 'menu') return report('Say “Play demo” to open the battlefield.', false);
           if (restartPending.current && latestLiveWords.current === 'confirm restart') {
             restart();
             return report('New run ready. Wave 1 is ready to start.');
@@ -395,44 +459,54 @@ export default function App() {
           restartPending.current = true;
           latestLiveWords.current = '';
           return report('Restarting discards your current progress. Say “Confirm restart” to continue.');
-        default: return report('Choose start, pause, resume, speed, or restart.', false);
+        default: return report('Choose play, start, pause, resume, speed, or restart.', false);
       }
     }
     if (name === 'deploy_counterattack') {
       const pack = Object.values(ATTACK_PACKAGE_DEFS).find(item => item.id === args.package_id);
       return pack ? deploy(pack.id) : report('Ask which counterattack to send.', false);
     }
-    if (name === 'manage_tower') {
+    if (name === 'manage_tower' || name === 'remove_tower') {
       if (!canGiveOrders(state)) return report('Resume the battlefield before managing towers.', false);
-      if (args.action === 'clear') {
+      const action = name === 'remove_tower' ? 'remove' : args.action;
+      if (action === 'clear') {
         clearSelection();
         return report('Tower selection cleared.');
       }
-      const cell = parseToolTile(args.tile);
-      const tower = state.towers.find(item => item.owner === 'player' && (typeof args.number === 'number'
-        ? item.number === args.number : cell && item.gridX === cell.x && item.gridY === cell.y));
-      if (!tower) return report('No built tower matches that number or tile.', false);
-      const issue = liveTileIssue(coordinate(tower.gridX, tower.gridY), spokenTiles, cell !== null);
-      if (issue) return report(issue, false);
-      if (args.action === 'upgrade') return upgrade(tower.id);
-      if (args.action === 'sell') return sell(tower.id);
-      if (args.action === 'select') {
-        selectPlacedTower(tower.gridX, tower.gridY);
-        return { ok: true, message: `Selected tower #${tower.number} at ${coordinate(tower.gridX, tower.gridY)}.` };
+      if (action === 'prepare_build') {
+        const type = playerTowerTypeFor(args.tower_type);
+        return type ? selectBuild(type, false) : report('Choose Laser, Frost, or Lightning.', false);
       }
-      return report('Choose select, upgrade, or sell.', false);
+      if (action !== 'select' && action !== 'upgrade' && action !== 'remove') {
+        return report('Choose a tower to select or upgrade, prepare a build, or clear the selection.', false);
+      }
+      if (name === 'manage_tower' && action === 'remove') return report('Use the remove tower tool to sell a tower.', false);
+      const cell = parseToolTile(args.tile);
+      const number = typeof args.number === 'number' ? args.number : undefined;
+      if (args.number !== undefined && (number === undefined || !Number.isSafeInteger(number) || number < 1)) {
+        return report('Use a positive whole number for the tower number.', false);
+      }
+      if (args.tile !== undefined && !cell) return report('Use a tile inside the battlefield, such as D7.', false);
+      if (action === 'remove' && number === STARTER_TOWER_NUMBER) return report('Tower #1 is your permanent mobile defense.', false);
+      const tower = (number !== undefined || cell) && state.towers.find(item => item.owner === 'player'
+        && (number === undefined || item.number === number)
+        && (!cell || (item.gridX === cell.x && item.gridY === cell.y)));
+      if (!tower) return report('No built tower matches that number or tile.', false);
+      const clarification = clarifyTile(coordinate(tower.gridX, tower.gridY));
+      if (clarification) return clarification;
+      if (action === 'upgrade') return upgrade(tower.id);
+      if (action === 'remove') return sell(tower.id);
+      selectPlacedTower(tower.gridX, tower.gridY);
+      return { ok: true, message: `Selected tower #${tower.number} at ${coordinate(tower.gridX, tower.gridY)}.` };
     }
     if (name === 'build_tower') {
       if (!input || typeof input !== 'object') return { ok: false, message: 'Ask for a tower type and a tile.' };
       const { tower_type, tile } = input as Record<string, unknown>;
-      const requested = typeof tower_type === 'string' ? tower_type.trim().toLowerCase() : '';
-      const type = PLAYER_TOWER_TYPES.find(id => TOWER_DEFS[id].name.toLowerCase() === requested);
+      const type = playerTowerTypeFor(tower_type);
       if (!type) return { ok: false, message: 'Ask the player to choose Laser, Frost, or Lightning.' };
       const cell = parseToolTile(tile);
       if (!cell) return { ok: false, message: 'Ask for a tile such as D7.' };
-      const issue = liveTileIssue(coordinate(cell.x, cell.y), spokenTiles, true);
-      if (issue) return report(issue, false);
-      return build(type, cell.x, cell.y);
+      return clarifyTile(coordinate(cell.x, cell.y)) ?? build(type, cell.x, cell.y);
     }
     if (name === 'scroll_map') {
       if (!input || typeof input !== 'object') return { ok: false, message: 'Ask which way to scroll.' };
@@ -445,6 +519,7 @@ export default function App() {
       return scrollMap(direction, steps);
     }
     if (name === 'list_towers') return {
+      selected_number: state.towers.find(tower => tower.owner === 'player' && tower.id === state.selectedTowerId)?.number ?? null,
       towers: [
         {
           number: STARTER_TOWER_NUMBER,
@@ -462,14 +537,11 @@ export default function App() {
     if (typeof destination !== 'string') return { ok: false, message: 'Ask for a direction or grid coordinate.' };
     const target = destination.trim().toLowerCase();
     if (target === 'up' || target === 'down' || target === 'left' || target === 'right') {
-      const issue = liveTileIssue(null, spokenTiles, false);
-      return issue ? report(issue, false) : moveNumbered(number, target);
+      return clarifyTile(null) ?? moveNumbered(number, target);
     }
     const cell = parseToolTile(target);
     if (!cell) return { ok: false, message: 'Ask for a direction or grid coordinate such as E9.' };
-    const issue = liveTileIssue(coordinate(cell.x, cell.y), spokenTiles, true);
-    if (issue) return report(issue, false);
-    return moveNumbered(number, cell);
+    return clarifyTile(coordinate(cell.x, cell.y)) ?? moveNumbered(number, cell);
   };
   const live = useLiveVoice(runLiveTool, recordLiveWords);
   const { isListening, stopListening } = voice;
@@ -524,17 +596,25 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [clearSelection, moveSelected, panMap, pause, resume, selectBuild, startDemo, startNextWave]);
 
-  const worldPoint = (event: MouseEvent<HTMLCanvasElement>) => {
+  const worldPoint = (event: MouseEvent<HTMLCanvasElement>, includeTower = false) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - rect.left) * CANVAS_W / rect.width - RULER_W;
-    const y = (event.clientY - rect.top) * CANVAS_H / rect.height - RULER_H;
+    if (!rect.width || !rect.height) return null;
+    const screenX = (event.clientX - rect.left) * CANVAS_W / rect.width;
+    const screenY = (event.clientY - rect.top) * CANVAS_H / rect.height;
+    const { cameraX } = stateRef.current;
+    const view = boardView.current;
+    if (view) {
+      return (includeTower ? view.pickTower(screenX, screenY, cameraX) : null) ?? view.pick(screenX, screenY, cameraX);
+    }
+    const x = screenX - RULER_W;
+    const y = screenY - RULER_H;
     if (x < 0 || x >= VIEWPORT_W || y < 0 || y >= GRID_ROWS * CELL_SIZE) return null;
-    return { x: x + stateRef.current.cameraX, y };
+    return { x: x + cameraX, y };
   };
 
   const handleBoardClick = (event: MouseEvent<HTMLCanvasElement>) => {
     const state = stateRef.current;
-    const point = worldPoint(event);
+    const point = worldPoint(event, !state.selectedTowerType);
     if (!point || !canGiveOrders(state)) return;
     const x = Math.floor(point.x / CELL_SIZE);
     const y = Math.floor(point.y / CELL_SIZE);
@@ -572,7 +652,6 @@ export default function App() {
 
       <div className="playfield">
         <div className="battlefield-column">
-          {!menu && <TowerShop state={snapshot} enabled={ordersEnabled} onSelect={selectBuild} onCancel={clearSelection} />}
           <section className="battlefield" aria-label="Battlefield">
             {!menu && (
               <div className="battlefield-header">
@@ -587,26 +666,35 @@ export default function App() {
               </div>
             )}
             <div className="board-stage">
-              <canvas
-                ref={canvasRef}
-                width={CANVAS_W}
-                height={CANVAS_H}
-                aria-hidden={menu}
-                aria-label="Battlefield map with column letters and row numbers"
-                className={snapshot.selectedTowerType ? 'board-canvas board-canvas--build' : 'board-canvas'}
-                onClick={handleBoardClick}
-                onMouseMove={event => {
-                  const point = worldPoint(event);
-                  hoveredCellRef.current = point ? { x: Math.floor(point.x / CELL_SIZE), y: Math.floor(point.y / CELL_SIZE) } : null;
-                }}
-                onMouseLeave={() => { hoveredCellRef.current = null; }}
-                onContextMenu={event => {
-                  event.preventDefault();
-                  const point = worldPoint(event);
-                  if (point && ordersEnabled) orderMecha(point.x, point.y);
-                }}
+              <div className="board-shell">
+                <canvas
+                  ref={canvasRef}
+                  width={CANVAS_W}
+                  height={CANVAS_H}
+                  aria-hidden={menu}
+                  aria-label="Battlefield map with column letters and row numbers"
+                  className={snapshot.selectedTowerType ? 'board-canvas board-canvas--build' : 'board-canvas'}
+                  onClick={handleBoardClick}
+                  onMouseMove={event => {
+                    const point = worldPoint(event);
+                    hoveredCellRef.current = point ? { x: Math.floor(point.x / CELL_SIZE), y: Math.floor(point.y / CELL_SIZE) } : null;
+                  }}
+                  onMouseLeave={() => { hoveredCellRef.current = null; }}
+                  onContextMenu={event => {
+                    event.preventDefault();
+                    const point = worldPoint(event);
+                    if (point && ordersEnabled) orderMecha(point.x, point.y);
+                  }}
+                />
+                <canvas ref={labelsRef} width={CANVAS_W} height={CANVAS_H} className="board-labels" aria-hidden="true" />
+              </div>
+              <GameOverlay
+                state={snapshot}
+                onStart={startDemo}
+                onRestart={restart}
+                onResume={resume}
+                voiceControl={menu && <VoicePanel voice={voice} live={live} heard={heard} feedback={feedback} onSubmit={runTypedCommand} disabled={false} compact />}
               />
-              <GameOverlay state={snapshot} onStart={startDemo} onRestart={restart} onResume={resume} />
             </div>
             {!menu && (
               <div className="map-legend">
@@ -621,6 +709,7 @@ export default function App() {
 
         {!menu && (
           <div className="command-column">
+            <TowerShop state={snapshot} enabled={ordersEnabled} onSelect={selectBuild} onCancel={clearSelection} />
             <VoicePanel voice={voice} live={live} heard={heard} feedback={feedback} onSubmit={runTypedCommand} disabled={matchEnded} />
             <TowerInspector
               state={snapshot}

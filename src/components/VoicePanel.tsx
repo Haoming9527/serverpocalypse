@@ -11,6 +11,7 @@ interface VoicePanelProps {
   feedback: CommandFeedback | null;
   onSubmit: (text: string) => void;
   disabled: boolean;
+  compact?: boolean;
 }
 
 const examples = [
@@ -20,15 +21,36 @@ const examples = [
   ['Start wave', 'Starts the next enemy wave'],
 ];
 
-export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled }: VoicePanelProps) {
+export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled, compact = false }: VoicePanelProps) {
   const [text, setText] = useState('');
   const { isListening, isSupported, lastError, liveTranscript, voicePhase, startListening, stopListening } = voice;
+  const transcript = (liveTranscript || heard).trim();
+  const basicMicError = lastError || (!isSupported ? 'Speech recognition is unavailable here. You can type commands below.' : '');
   const liveActive = live.status !== 'idle';
   const microphoneState = live.status === 'connecting' ? 'Connecting microphone' : live.status === 'listening' ? 'Live agent listening' : !isSupported ? 'Mic off'
     : !isListening ? 'Mic off'
     : voicePhase === 'processing' ? 'Processing'
     : voicePhase === 'hearing' ? 'Hearing you'
     : 'Listening';
+  const liveButton = (
+    <button type="button" className="button mic-button" aria-pressed={liveActive} onClick={() => {
+      if (liveActive) live.stop();
+      else { stopListening(); void live.start(); }
+    }}>
+      <span className="mic-icon" aria-hidden="true" /> {live.status === 'connecting' ? 'Cancel connection' : liveActive ? 'End live voice' : 'Talk to live agent'}
+    </button>
+  );
+
+  if (compact) return (
+    <div className="launch-voice">
+      {liveButton}
+      {(live.reply || live.error || live.status === 'listening') && (
+        <p className={live.error ? 'voice-error' : 'readout-result'} role="status">
+          {live.error || live.reply || 'Listening. Say “Play demo.”'}
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <aside className="voice-console" aria-labelledby="voice-heading">
@@ -40,12 +62,7 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled }:
         </div>
       </div>
 
-      <button type="button" className="button mic-button" aria-pressed={liveActive} onClick={() => {
-        if (liveActive) live.stop();
-        else { stopListening(); void live.start(); }
-      }}>
-        <span className="mic-icon" aria-hidden="true" /> {live.status === 'connecting' ? 'Cancel connection' : liveActive ? 'End live voice' : 'Talk to live agent'}
-      </button>
+      {liveButton}
       <div className="readout-result" role="status">{live.reply || 'Try “Build a Laser at D7” or “Scroll right.”'}</div>
       {live.error && <p className="voice-error" role="status">{live.error}</p>}
       <button
@@ -58,14 +75,22 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled }:
         <span className="mic-icon" aria-hidden="true" />
         {isListening ? 'Stop listening' : 'Use basic voice commands'}
       </button>
-      <div className="voice-readout">
-        <span className="readout-label">{liveTranscript ? 'Hearing' : 'Last spoken or typed command'}</span>
-        <div className="readout-transcript">{liveTranscript || heard ? `“${liveTranscript || heard}”` : 'Waiting for a command'}</div>
-        <div className={feedback?.ok === false ? 'readout-result readout-result--error' : 'readout-result'} role="status">
-          {feedback?.message ?? 'Say or type a command below.'}
+      {(transcript || feedback || basicMicError) && (
+        <div className="voice-readout">
+          {transcript && (
+            <>
+              <span className="readout-label">Transcript (reference)</span>
+              <div className="readout-transcript">“{transcript}”</div>
+            </>
+          )}
+          {feedback && (
+            <div className={feedback.ok ? 'readout-result' : 'readout-result readout-result--error'} role="status">
+              {feedback.message}
+            </div>
+          )}
+          {basicMicError && <p className="voice-error" role="status">{basicMicError}</p>}
         </div>
-        {(lastError || !isSupported) && <p className="voice-error" role="status">{lastError || 'Speech recognition is unavailable here. You can type commands below.'}</p>}
-      </div>
+      )}
 
       <form
         className="voice-form"
@@ -99,7 +124,7 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled }:
         </ol>
         <details>
           <summary>More voice commands</summary>
-          <p>“Start round,” “Pause,” “Set speed to 2×,” “Upgrade tower 2,” “Sell tower 2,” “Send a Grunt Pack,” and “Scroll right.” For similar-sounding columns, say “V as in Victor, seven.”</p>
+          <p>“Start round,” “Pause,” “Set speed to 2×,” “Upgrade tower 2,” “Remove tower 2,” “Send a Grunt Pack,” and “Scroll right.” Say a tile’s letter and number, like “V seven” for V7.</p>
         </details>
       </div>
     </aside>

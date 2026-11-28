@@ -1,6 +1,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { parseVoiceCommand, readSpokenTiles } from '../game/voiceCommands';
+import { ENGLISH_REPEAT, isLatinTranscript, readSpokenTiles } from '../game/voiceCommands';
 
 type Call = { type?: string; name?: string; arguments?: string; call_id?: string };
 type RealtimeError = { code?: string; event_id?: string };
@@ -11,15 +11,16 @@ type RealtimeEvent = {
   error?: RealtimeError;
   response?: { status?: string; output?: Call[]; status_details?: { error?: RealtimeError } };
 };
-type Reply = { instructions: string; tool_choice: 'none' };
+type Reply = { instructions: string; tool_choice: 'none'; input?: [] };
 type PendingReply = { turn: number; reply?: Reply; retried?: boolean };
-const TRANSCRIPT_WAIT_MS = 1800;
+const TRANSCRIPT_WAIT_MS = 3500;
+const SINGLE_CALL_TOOLS = new Set(['move_tower', 'build_tower', 'remove_tower', 'scroll_map']);
 
 function toolMessage(output: unknown) {
   return output && typeof output === 'object' && 'message' in output && typeof output.message === 'string' ? output.message : null;
 }
 
-export function useLiveVoice(runTool: (name: string, input: unknown, spokenTiles: readonly string[]) => unknown, onTranscript: (text: string) => void) {
+export function useLiveVoice(runTool: (name: string, input: unknown, referenceTiles: readonly string[]) => unknown, onTranscript: (text: string) => void) {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'listening'>('idle');
   const [reply, setReply] = useState('');
   const [error, setError] = useState('');
@@ -56,8 +57,6 @@ export function useLiveVoice(runTool: (name: string, input: unknown, spokenTiles
       const peer = new RTCPeerConnection();
       const audio = new Audio();
       const calls = new Set<string>();
-      let moved = false;
-      let built = false;
       signal.addEventListener('abort', () => {
         peer.close();
         audio.pause();
@@ -81,17 +80,19 @@ export function useLiveVoice(runTool: (name: string, input: unknown, spokenTiles
 
       const channel = peer.createDataChannel('oai-events');
       let audioItem: string | undefined;
-      let spokenTiles: readonly string[] = [];
+      let referenceTiles: readonly string[] = [];
       let transcriptTimer: number | undefined;
       let turn = 0;
+      let acceptedTurn: number | undefined;
       let speaking = false;
       let nextEventId = 0;
-      let activeTurn: number | undefined;
+      let activeReply: PendingReply | undefined;
       let submitted: (PendingReply & { eventId: string }) | undefined;
       let queued: PendingReply | undefined;
+      const calledThisTurn = new Set<string>();
       let retryTimer: number | undefined;
       const sendQueuedReply = () => {
-        if (!queued || speaking || submitted || activeTurn !== undefined || channel.readyState !== 'open') return;
+        if (!queued || speaking || submitted || activeReply || channel.readyState !== 'open') return;
         const request = queued;
         queued = undefined;
         if (request.turn !== turn) return;
@@ -111,29 +112,28 @@ export function useLiveVoice(runTool: (name: string, input: unknown, spokenTiles
         clearTimeout(transcriptTimer);
         transcriptTimer = undefined;
       };
+      const discardPendingAudio = () => {
+        stopWaitingForTranscript();
+        if (audioItem && channel.readyState === 'open') {
+          channel.send(JSON.stringify({ type: 'conversation.item.delete', item_id: audioItem }));
+        }
+        audioItem = undefined;
+      };
       const answerAudioTurn = (transcript = '') => {
         if (signal.aborted || transcriptTimer === undefined || channel.readyState !== 'open') return;
-        stopWaitingForTranscript();
-
-        // Camera phrases take the same path as typed commands. Other turns go to the live model.
-        const command = /\b(?:scroll|pan|camera|map|view|base|core)\b/i.test(transcript) ? parseVoiceCommand(transcript) : null;
-        const input = command?.type === 'scroll' ? { direction: command.direction, steps: Math.min(command.steps, 5) }
-          : command?.type === 'scrollTo' ? { direction: command.edge } : null;
-        const message = input ? toolMessage(callbacks.current.runTool('scroll_map', input, spokenTiles)) : null;
-        if (message) {
-          setReply(message);
-          requestReply({ tool_choice: 'none', instructions: 'Say exactly this game status and nothing else: ' + message });
-        } else {
-          if (spokenTiles.length === 1) {
-            channel.send(JSON.stringify({
-              type: 'conversation.item.create',
-              item: { type: 'message', role: 'system', content: [{
-                type: 'input_text', text: 'Verified grid text in the preceding player utterance: ' + spokenTiles[0] + '. Preserve that exact tile if acting on the request.',
-              }] },
-            }));
-          }
-          requestReply();
+        if (transcript && !isLatinTranscript(transcript)) {
+          discardPendingAudio();
+          callbacks.current.onTranscript('');
+          setReply(ENGLISH_REPEAT);
+          requestReply({ input: [], tool_choice: 'none', instructions: 'Say exactly this in English: ' + ENGLISH_REPEAT });
+          return;
         }
+        stopWaitingForTranscript();
+        audioItem = undefined;
+        acceptedTurn = turn;
+        referenceTiles = readSpokenTiles(transcript);
+        callbacks.current.onTranscript(transcript);
+        requestReply();
       };
       signal.addEventListener('abort', () => {
         stopWaitingForTranscript();
@@ -150,34 +150,33 @@ export function useLiveVoice(runTool: (name: string, input: unknown, spokenTiles
         if (event.type === 'input_audio_buffer.speech_started') {
           turn++;
           speaking = true;
-          audioItem = undefined;
-          spokenTiles = [];
+          discardPendingAudio();
+          acceptedTurn = undefined;
+          referenceTiles = [];
           queued = undefined;
           setError('');
           setReply('');
-          stopWaitingForTranscript();
         }
         if (event.type === 'input_audio_buffer.committed') {
           speaking = false;
-          moved = false;
-          built = false;
-          spokenTiles = [];
+          calledThisTurn.clear();
+          referenceTiles = [];
+          acceptedTurn = undefined;
+          discardPendingAudio();
           audioItem = event.item_id;
-          stopWaitingForTranscript();
           transcriptTimer = window.setTimeout(answerAudioTurn, TRANSCRIPT_WAIT_MS);
         }
         if (audioItem && event.item_id === audioItem) {
           if (event.type === 'conversation.item.input_audio_transcription.completed') {
-            const transcript = event.transcript?.trim() ?? '';
-            spokenTiles = readSpokenTiles(transcript);
-            if (transcript) callbacks.current.onTranscript(transcript);
-            answerAudioTurn(transcript);
+            answerAudioTurn(event.transcript?.trim());
           }
           if (event.type === 'conversation.item.input_audio_transcription.failed') answerAudioTurn();
         }
-        if (event.type === 'response.output_audio_transcript.done' && event.transcript) setReply(event.transcript);
+        if (event.type === 'response.output_audio_transcript.done' && event.transcript && activeReply?.turn === turn && !speaking) {
+          setReply(isLatinTranscript(event.transcript) ? event.transcript : ENGLISH_REPEAT);
+        }
         if (event.type === 'response.created') {
-          activeTurn = submitted?.turn ?? turn;
+          activeReply = submitted;
           submitted = undefined;
           return;
         }
@@ -196,38 +195,50 @@ export function useLiveVoice(runTool: (name: string, input: unknown, spokenTiles
           return;
         }
         if (event.type !== 'response.done') return;
-        const finishedTurn = activeTurn;
-        activeTurn = undefined;
+        const finishedReply = activeReply;
+        activeReply = undefined;
         if (event.response?.status === 'failed') reportReplyError(event.response.status_details?.error?.code);
-        if (event.response?.status !== 'completed' || finishedTurn !== turn || speaking) {
+        if (event.response?.status !== 'completed' || !finishedReply || finishedReply.turn !== turn || finishedReply.turn !== acceptedTurn || speaking) {
           sendQueuedReply();
           return;
         }
 
         let replied = false;
+        let clarification: string | undefined;
         for (const item of event.response.output ?? []) {
           if (item.type !== 'function_call' || !item.call_id || !item.name || calls.has(item.call_id)) continue;
           calls.add(item.call_id);
           let output: unknown;
           try {
-            if (item.name === 'move_tower' && moved) output = { ok: false, message: 'Only one move per request.' };
-            else if (item.name === 'build_tower' && built) output = { ok: false, message: 'Only one build per request.' };
-            else {
-              moved ||= item.name === 'move_tower';
-              built ||= item.name === 'build_tower';
-              output = callbacks.current.runTool(item.name, JSON.parse(item.arguments ?? '{}'), spokenTiles);
+            const args = JSON.parse(item.arguments ?? '{}');
+            if (finishedReply.reply?.tool_choice === 'none' || clarification) {
+              output = { ok: false, message: 'Game actions are unavailable during an acknowledgement.' };
+            } else if (calledThisTurn.has(item.name)) {
+              output = { ok: false, message: 'This action can run once per request.' };
+            } else {
+              if (SINGLE_CALL_TOOLS.has(item.name)) calledThisTurn.add(item.name);
+              output = callbacks.current.runTool(item.name, args, referenceTiles);
             }
           } catch { output = { ok: false, message: 'Invalid tool arguments. Ask the player to clarify.' }; }
           const message = toolMessage(output);
-          if (message) setReply(message);
+          if (message) {
+            if (output && typeof output === 'object' && 'needs_clarification' in output && output.needs_clarification === true) {
+              clarification = message;
+            }
+            setReply(clarification ?? message);
+          }
           channel.send(JSON.stringify({
             type: 'conversation.item.create',
             item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(output) },
           }));
           replied = true;
         }
-        if (replied && !queued) requestReply();
-        else sendQueuedReply();
+        if (replied && !queued && finishedReply.reply?.tool_choice !== 'none') {
+          requestReply(clarification ? {
+            tool_choice: 'none',
+            instructions: 'Ask the player this question in English and wait for their answer: ' + clarification,
+          } : undefined);
+        } else sendQueuedReply();
       };
 
       const offer = await peer.createOffer();

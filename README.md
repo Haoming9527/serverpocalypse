@@ -15,6 +15,8 @@ npm run dev
 
 Open [localhost:5173](http://localhost:5173). Run `npm run build` to build the static site into `dist/`.
 
+The battlefield uses a tilted 3D view with the same lettered columns and numbered rows. Click or tap a tile to place a tower, and use the map arrows or a voice command to pan. Browsers without WebGL 2 use the 2D battlefield.
+
 ## Demo walkthrough
 
 The blue mobile defense starts on the board as **tower #1**. Select **Talk to
@@ -61,7 +63,7 @@ You can also choose a tower in the shop and click an empty grid tile to build. C
 Basic voice commands use browser speech recognition where available.
 
 The live agent also handles **Start round**, **Pause**, **Resume**, **Set speed
-to 2×**, **Upgrade tower 2**, **Sell tower 2**, **Send a Grunt Pack**, and
+to 2×**, **Upgrade tower 2**, **Remove tower 2**, **Send a Grunt Pack**, and
 questions about gold, energy, or core health. To restart, say **Restart the run**
 and then **Confirm restart** when prompted.
 
