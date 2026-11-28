@@ -1,23 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ENGLISH_REPEAT, isLatinTranscript } from '../game/voiceCommands';
 
-type Call = { name?: string; arguments?: string; call_id?: string };
-type Turn = { number: number; itemId?: string; transcript: string };
+type Call = { type?: string; name?: string; arguments?: string; call_id?: string };
+type Transcript = { text: string; startMs: number; endMs: number };
 type LiveEvent = {
   type?: string;
   delta?: string;
-  item_id?: string;
-  transcript?: string;
-  response_id?: string;
-  response?: { id?: string; status?: string };
-  name?: string;
-  arguments?: string;
-  call_id?: string;
+  start_ms?: number;
+  end_ms?: number;
+  delegation_id?: string;
+  delegation?: { id?: string; target?: string };
   error?: { code?: string };
+  event?: { type?: string; item?: Call };
 };
-type LiveResponse = { turn: Turn; calls: Call[]; spoken: string };
+type Delegation = { input?: Transcript; calls: Call[]; handled: Set<string>; needsClarification?: boolean };
 
 const ONE_PER_REQUEST = new Set(['start_wave', 'move_tower', 'build_tower', 'remove_tower', 'scroll_map']);
+
+function appendTranscript(previous: Transcript | undefined, event: LiveEvent, delta: string): Transcript {
+  const startMs = event.start_ms ?? previous?.endMs ?? 0;
+  const endMs = event.end_ms ?? startMs;
+  if (previous && startMs - previous.endMs < 900) {
+    previous.text += delta;
+    previous.endMs = endMs;
+    return previous;
+  }
+  return { text: delta, startMs, endMs };
+}
 
 function gatherIce(peer: RTCPeerConnection, signal: AbortSignal) {
   if (peer.iceGatheringState === 'complete') return Promise.resolve();
@@ -135,12 +144,7 @@ export function useLiveVoice(
       if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
         throw new Error('This browser cannot start live audio. Use a supported browser on localhost or HTTPS.');
       }
-      const monitorMic = createMicMeter(signal, setMicLevel);
-      const config = await fetch('/api/realtime', { signal });
-      if (!config.ok) throw new Error(await config.text());
-      const iceServers: RTCIceServer[] = await config.json();
-      if (signal.aborted) return;
-      const peer = new RTCPeerConnection({ iceServers });
+      const peer = new RTCPeerConnection();
       const audio = new Audio();
       signal.addEventListener('abort', () => {
         peer.close();
@@ -148,6 +152,7 @@ export function useLiveVoice(
         audio.srcObject = null;
       }, { once: true });
 
+      const monitorMic = createMicMeter(signal, setMicLevel);
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
       if (signal.aborted) {
         stream.getTracks().forEach(track => track.stop());
@@ -165,11 +170,10 @@ export function useLiveVoice(
       };
 
       const channel = peer.createDataChannel('oai-events');
-      const responses = new Map<string, LiveResponse>();
+      const delegations = new Map<string, Delegation>();
       const completedCalls = new Set<string>();
-      const handled = new Set<string>();
-      let turn: Turn = { number: 0, transcript: '' };
-      let needsClarification = false;
+      let input: Transcript | undefined;
+      let spoken: Transcript | undefined;
       let ready = false;
       const send = (event: object) => channel.send(JSON.stringify(event));
       const timeout = window.setTimeout(() => fail('Live voice took too long to connect. Try again.'), 25000);
@@ -180,101 +184,125 @@ export function useLiveVoice(
         let event: LiveEvent;
         try { event = JSON.parse(data); } catch { return; }
 
-        if (event.type === 'session.created') {
+        if (event.type === 'session.started') {
           ready = true;
           clearTimeout(timeout);
           setStatus('listening');
           return;
         }
+        if (event.type === 'session.closed') {
+          stop();
+          setReply('Live voice ended.');
+          return;
+        }
         if (event.type === 'error') {
           const code = event.error?.code;
           const detail = code && /^[a-z0-9_]{1,60}$/.test(code) ? ' (' + code + ')' : '';
-          if (!ready || event.error?.code === 'token_expired') fail('Inworld live voice could not connect' + detail + '.');
-          else setError('Live voice could not complete that request' + detail + '.');
-          return;
-        }
-        if (event.type === 'input_audio_buffer.speech_started') {
-          turn = { number: turn.number + 1, itemId: event.item_id, transcript: '' };
-          handled.clear();
-          needsClarification = false;
-          setReply('');
-          setError('');
-          return;
-        }
-        if (event.type === 'conversation.item.input_audio_transcription.completed') {
-          if (turn.itemId && event.item_id !== turn.itemId) return;
-          turn.transcript = event.transcript?.trim() ?? '';
-          callbacks.current.onTranscript(isLatinTranscript(turn.transcript) ? turn.transcript : '', turn.number);
-          return;
-        }
-        if (event.type === 'response.created' && event.response?.id) {
-          responses.set(event.response.id, { turn, calls: [], spoken: '' });
-          return;
-        }
-        const responseId = event.response_id ?? event.response?.id;
-        const response = responseId ? responses.get(responseId) : undefined;
-        if (!response || !responseId) return;
-
-        if (event.type === 'response.output_audio_transcript.delta' && event.delta && response.turn === turn) {
-          response.spoken += event.delta;
-          if (isLatinTranscript(response.spoken)) setReply(response.spoken.trim());
-          return;
-        }
-        if (event.type === 'response.function_call_arguments.done' && event.call_id && event.name) {
-          response.calls.push(event);
-          return;
-        }
-        if (event.type !== 'response.done') return;
-        responses.delete(responseId);
-        if (event.response?.status !== 'completed') {
-          if (event.response?.status === 'failed' && response.turn === turn) {
-            setError('The game agent could not finish that request. Try again.');
+          if (!ready || code === 'responses_validation_failed') {
+            fail('Could not configure GPT-Live-1.1' + detail + '.');
+          } else {
+            setError('Live voice could not complete that request' + detail + '.');
           }
           return;
         }
+        if (event.type === 'session.input_transcript.delta' && event.delta) {
+          const next = appendTranscript(input, event, event.delta);
+          if (next !== input) {
+            spoken = undefined;
+            setError('');
+            setReply('');
+          }
+          input = next;
+          callbacks.current.onTranscript(isLatinTranscript(next.text) ? next.text.trim() : '', next.startMs);
+          return;
+        }
+        if (event.type === 'session.output_transcript.delta' && event.delta) {
+          spoken = appendTranscript(spoken, event, event.delta);
+          if (isLatinTranscript(spoken.text)) setReply(spoken.text.trim());
+          return;
+        }
+        if (event.type === 'session.delegation.created' && event.delegation?.target === 'responses' && event.delegation.id) {
+          delegations.set(event.delegation.id, { input, calls: [], handled: new Set() });
+          return;
+        }
+        if (event.type !== 'response.event' || !event.delegation_id || !event.event) return;
+        const delegation = delegations.get(event.delegation_id);
+        if (!delegation) return;
+        const backendEvent = event.event;
+        const item = backendEvent.item;
+        if (backendEvent.type === 'response.output_item.done' && item?.type === 'function_call' && item.call_id && item.name) {
+          delegation.calls.push(item);
+          return;
+        }
+        if (backendEvent.type === 'response.failed' || backendEvent.type === 'response.incomplete') {
+          delegations.delete(event.delegation_id);
+          setError('The game agent could not finish that request. Try again.');
+          return;
+        }
+        if (backendEvent.type !== 'response.completed') return;
 
-        const stale = response.turn !== turn;
-        const reference = response.turn.transcript;
+        const calls = delegation.calls.splice(0);
+        if (calls.length === 0) {
+          delegations.delete(event.delegation_id);
+          return;
+        }
+        // Use the transcript only for local checks. The Live model decides when to delegate.
+        const transcript = delegation.input ?? input;
+        const reference = transcript?.text.trim() ?? '';
+        const stale = delegation.input && input !== delegation.input;
         let answered = false;
-        try {
-          for (const call of response.calls) {
-            if (!call.call_id || !call.name || completedCalls.has(call.call_id)) continue;
-            completedCalls.add(call.call_id);
-            let result: unknown;
+        for (const call of calls) {
+          if (!call.call_id || !call.name || completedCalls.has(call.call_id)) continue;
+          completedCalls.add(call.call_id);
+          let result: unknown;
+          const endVoice = call.name === 'end_live_voice' && !stale && (!reference || isLatinTranscript(reference));
+          try {
             if (stale) {
               result = { ok: false, message: 'A newer utterance arrived. Discard the previous request.' };
-            } else if (!reference || !isLatinTranscript(reference)) {
+            } else if (reference && !isLatinTranscript(reference)) {
               result = { ok: false, message: ENGLISH_REPEAT };
-            } else if (call.name === 'end_live_voice') {
-              stop();
-              setReply('Live voice ended.');
-              return;
-            } else if (needsClarification) {
+            } else if (endVoice) {
+              result = { ok: true, message: 'Live voice ended.' };
+            } else if (delegation.needsClarification) {
               result = { ok: false, message: 'Wait for the player to answer the clarification question.' };
-            } else if (handled.has(call.name)) {
+            } else if (delegation.handled.has(call.name)) {
               result = { ok: false, message: 'This action can run once per request.' };
             } else {
-              try {
-                if (ONE_PER_REQUEST.has(call.name)) handled.add(call.name);
-                result = callbacks.current.runTool(call.name, JSON.parse(call.arguments ?? '{}'), reference, turn.number);
-              } catch {
-                result = { ok: false, message: 'Invalid tool arguments. Ask the player to clarify.' };
-              }
+              if (ONE_PER_REQUEST.has(call.name)) delegation.handled.add(call.name);
+              result = callbacks.current.runTool(call.name, JSON.parse(call.arguments ?? '{}'), reference, transcript?.startMs);
             }
+          } catch {
+            result = { ok: false, message: 'Invalid tool arguments. Ask the player to clarify.' };
+          }
+          try {
             send({
-              type: 'conversation.item.create',
+              type: 'response.item.create',
               item: { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) },
             });
-            if (!stale && result && typeof result === 'object' && 'needs_clarification' in result && result.needs_clarification === true) {
-              needsClarification = true;
+            if (endVoice) send({ type: 'session.close' });
+          } catch {
+            if (!endVoice) fail('Could not return the game action to live voice. Connect again to continue.');
+            return;
+          } finally {
+            if (endVoice) {
+              stop();
+              setReply('Live voice ended.');
             }
-            const message = toolMessage(result);
-            if (message && !stale) setReply(message);
-            answered = true;
           }
-          if (answered && !stale) send({ type: 'response.create' });
-        } catch {
-          fail('Could not return the game action to live voice. Connect again to continue.');
+          if (endVoice) return;
+          if (result && typeof result === 'object' && 'needs_clarification' in result && result.needs_clarification === true) {
+            delegation.needsClarification = true;
+          }
+          const message = toolMessage(result);
+          if (message && !stale) setReply(message);
+          answered = true;
+        }
+        if (answered) {
+          try {
+            send({ type: 'response.create' });
+          } catch {
+            fail('Live voice disconnected before it could finish the reply. Connect again to continue.');
+          }
         }
       };
 
