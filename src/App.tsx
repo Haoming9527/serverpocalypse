@@ -300,9 +300,11 @@ export default function App() {
     const state = stateRef.current;
     if (state.phase === 'playing') return report(`Wave ${state.wave} is already running.`, false);
     if (state.phase === 'paused') return report('The wave is paused. Say “Resume” to continue it.', false);
-    if (state.phase !== 'wave_complete') return report('Start a new run before starting a wave.', false);
-    commit(startWave(state));
-    return report(`Wave ${state.wave + 1} started.`);
+    if (state.phase !== 'wave_complete' && state.phase !== 'menu') return report('Start a new run before starting a wave.', false);
+    const next = startWave(state.phase === 'menu' ? { ...state, phase: 'wave_complete' } : state);
+    if (next.wave === state.wave) return report('All waves are complete.', false);
+    commit(next);
+    return { ...report(`Wave ${next.wave} started.`), wave: next.wave };
   }, [commit, report]);
 
   const pause = useCallback(() => {
@@ -433,6 +435,7 @@ export default function App() {
       const question = liveTileIssue(tile, referenceTiles);
       return question ? { ...report(question, false), needs_clarification: true } : null;
     };
+    if (name === 'start_wave') return startNextWave();
     if (name === 'get_game_status') return {
       phase: state.phase, wave: state.wave, speed: state.gameSpeed, gold: state.gold, attack_energy: state.offenseResource,
       your_core_health: state.playerBaseHp, rival_core_health: state.opponentBaseHp,

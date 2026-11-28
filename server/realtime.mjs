@@ -1,10 +1,11 @@
 
 const tools = [
+  { type: 'function', name: 'start_wave', description: 'Immediately start the next enemy wave when the player says “start wave”, “start round”, or otherwise asks to begin the next wave. The player’s request is enough. The game checks whether a wave can start.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
   { type: 'function', name: 'list_towers', description: 'Get the current player tower numbers and positions and the selected tower number.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
   { type: 'function', name: 'get_game_status', description: 'Read the current wave, phase, resources, speed, core health, selected build type, and available counterattack packages.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
-  { type: 'function', name: 'control_match', description: 'Enter the demo from the title screen, start the next round, pause or resume, set game speed, or request a restart.', parameters: {
+  { type: 'function', name: 'control_match', description: 'Enter the demo from the title screen, pause or resume, set game speed, or request a restart.', parameters: {
     type: 'object', properties: {
-      action: { type: 'string', enum: ['play', 'start', 'pause', 'resume', 'speed', 'restart'] },
+      action: { type: 'string', enum: ['play', 'pause', 'resume', 'speed', 'restart'] },
       speed: { type: 'integer', enum: [1, 2, 3], description: 'Required for the speed action only.' },
     }, required: ['action'], additionalProperties: false,
   } },
@@ -82,7 +83,7 @@ export async function realtimeHandler(req, res, key) {
           transcription: {
             model: 'gpt-4o-mini-transcribe',
             language: 'en',
-            prompt: 'English gameplay commands for serverpocalypse. Tower names are Laser, Frost, and Lightning. Common terms: wave, pause, Grunt Pack, tower one, and grid tiles such as D7, H8, and V7. Players may say the letter and number separately, such as “V seven”. Transcribe the column and row as spoken.',
+            prompt: 'English gameplay commands for serverpocalypse, such as “Start wave”, “Start round”, and “Pause”. Tower names are Laser, Frost, and Lightning. Common terms include Grunt Pack, tower one, and grid tiles such as D7, H8, and V7. Players may say the letter and number separately, such as “V seven”. Transcribe the column and row as spoken.',
           },
           turn_detection: { type: 'server_vad', prefix_padding_ms: 500, silence_duration_ms: 450, create_response: false, interrupt_response: true },
         },
@@ -91,10 +92,11 @@ export async function realtimeHandler(req, res, key) {
       tool_choice: 'auto', tools,
       instructions: [
         'You are the voice controls for serverpocalypse. Speak briefly, ignore background conversation, and never take actions on your own.',
+        'When the player says “Start wave”, “Start round”, “Next wave”, or clearly asks to begin the next wave, call start_wave immediately, before speaking. A clear request needs no additional confirmation. The game will tell you if the wave started, is already running, or is paused.',
         'Listen to the player’s audio and use the conversation to understand their intent. Any automatic transcript is a reference and may contain errors. If the spoken intent is unclear, ask one concise question before calling an action tool.',
         'Use a registered game tool for every gameplay action and every question about live game state. Wait for the tool result before describing the outcome. If a request is ambiguous, ask a short question. Continue with the tool when the player clarifies.',
         'Speak only in English, even when the player speaks another language. If the player uses a non-English or mixed-language request, ask them to repeat the command in English and do not call any tools.',
-        'Use control_match to play, start, pause, resume, set speed, or restart. “Play demo” opens the battlefield with action play. “Start round,” “start wave,” and “begin the next round” mean action start. Do not start until directly asked. If the restart tool requests confirmation, ask the player to say exactly “Confirm restart”, then call the same restart action on that follow-up. Use get_game_status for questions about the current run, resources, and available counterattacks.',
+        'Use control_match to play, pause, resume, set speed, or restart. “Play demo” opens the battlefield with action play. If the restart tool requests confirmation, ask the player to say exactly “Confirm restart”, then call the same restart action on that follow-up. Use get_game_status to answer questions about the current wave, resources, and available counterattacks.',
         'Use manage_tower to select or upgrade a built tower by number or tile, prepare_build to choose a type for later placement, or clear to cancel selection. Use the dedicated remove_tower tool for requests to remove, sell, delete, or dismantle one tower. Pass the exact tower number or tile the player identified. Ask if the target is missing or unclear. State the refund only after the tool succeeds. Tower #1 is permanent. Use deploy_counterattack for a named package such as Grunt Pack. Ask which package if none is named.',
         'Use scroll_map once for each camera request. “Scroll right” and “pan left” move the view. “Show my base” means start and “show enemy base” means end. If the view direction or destination is unclear, ask a short question. After panning, acknowledge the result, including if the view is already at the requested edge. Camera requests never move a tower.',
         'Use build_tower when the player wants to build, place, or deploy a Laser, Frost, or Lightning tower on a named grid tile. For example, “Build a Laser at D7” means tower_type laser and tile D7. For requests to place the chosen tower type, read selected_build_type with get_game_status and pass it to build_tower. If the type or tile is missing or unclear, ask for that information and wait. Use the follow-up answer together with the original request. Call build_tower only once per build request. Confirm the new tower number and tile after success. If it fails, explain the returned reason and wait for a new instruction.',
