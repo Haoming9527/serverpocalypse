@@ -1,0 +1,112 @@
+
+const tools = [
+  { type: 'function', name: 'list_towers', description: 'Get the current player tower numbers and positions.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
+  { type: 'function', name: 'get_game_status', description: 'Read the current wave, phase, resources, speed, core health, and available counterattack packages.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
+  { type: 'function', name: 'control_match', description: 'Start the next round, pause or resume, set game speed, or request a restart.', parameters: {
+    type: 'object', properties: {
+      action: { type: 'string', enum: ['start', 'pause', 'resume', 'speed', 'restart'] },
+      speed: { type: 'integer', enum: [1, 2, 3], description: 'Required for the speed action only.' },
+    }, required: ['action'], additionalProperties: false,
+  } },
+  { type: 'function', name: 'manage_tower', description: 'Select, upgrade, or sell an explicitly identified built player tower. Clear needs no target.', parameters: {
+    type: 'object', properties: {
+      action: { type: 'string', enum: ['select', 'upgrade', 'sell', 'clear'] },
+      number: { type: 'integer', minimum: 2 },
+      tile: { type: 'string', description: 'Alternative to tower number, e.g. D7.' },
+    }, required: ['action'], additionalProperties: false,
+  } },
+  { type: 'function', name: 'deploy_counterattack', description: 'Spend energy to send the named counterattack against the rival core.', parameters: {
+    type: 'object', properties: {
+      package_id: { type: 'string', enum: ['grunt_pack', 'speeder_rush', 'tank_push', 'swarm_burst', 'boss_signal'] },
+    }, required: ['package_id'], additionalProperties: false,
+  } },
+  { type: 'function', name: 'build_tower', description: 'Build one explicitly requested tower on a specific grid tile if the player has enough gold and can build there.', parameters: {
+    type: 'object', properties: {
+      tower_type: { type: 'string', enum: ['laser', 'frost', 'lightning'] },
+      tile: { type: 'string', description: 'Build tile with a column letter and row number, such as D7.' },
+    }, required: ['tower_type', 'tile'], additionalProperties: false,
+  } },
+  { type: 'function', name: 'move_tower', description: 'Move one explicitly identified player tower one tile in a direction or to a grid coordinate.', parameters: {
+    type: 'object', properties: {
+      number: { type: 'integer', minimum: 1 },
+      destination: { type: 'string', description: 'up, down, left, right, or a coordinate such as E9' },
+    }, required: ['number', 'destination'], additionalProperties: false,
+  } },
+  {
+    type: 'function',
+    name: 'scroll_map',
+    description: 'Pan the battlefield camera without moving a unit. Use start for the player base and end for the enemy base.',
+    parameters: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', enum: ['left', 'right', 'start', 'end'] },
+        steps: { type: 'integer', minimum: 1, maximum: 5, description: 'For left or right only. One step is eight columns. Default: 1.' },
+      },
+      required: ['direction'],
+      additionalProperties: false,
+    },
+  },
+];
+
+export function realtimeKey(env) {
+  return env.OPENAI_API_KEY?.trim() || env.VITE_OPENAI_API_KEY?.trim();
+}
+
+export async function realtimeHandler(req, res, key) {
+  if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+  if (req.headers['sec-fetch-site'] === 'cross-site') { res.writeHead(403).end(); return; }
+  if (!key) { res.writeHead(503).end('Live voice needs OPENAI_API_KEY on the server.'); return; }
+  try {
+    let sdp = typeof req.body === 'string' ? req.body : '';
+    if (!req.body) {
+      for await (const chunk of req) {
+        sdp += chunk;
+        if (sdp.length > 65536) { res.writeHead(413).end(); return; }
+      }
+    }
+    if (sdp.length > 65536 || !sdp.startsWith('v=0')) { res.writeHead(400).end('Invalid audio connection offer.'); return; }
+    const form = new FormData();
+    form.set('sdp', sdp);
+    form.set('session', JSON.stringify({
+      type: 'realtime', model: 'gpt-realtime-2.1', output_modalities: ['audio'],
+      reasoning: { effort: 'low' },
+      audio: {
+        input: {
+          transcription: { model: 'gpt-4o-mini-transcribe', language: 'en' },
+          turn_detection: { type: 'server_vad', prefix_padding_ms: 500, silence_duration_ms: 450, create_response: false, interrupt_response: true },
+        },
+        output: { voice: 'marin' },
+      },
+      tool_choice: 'auto', tools,
+      instructions: [
+        'You are the voice controls for serverpocalypse. Speak briefly, ignore background conversation, and never take actions on your own.',
+        'Use control_match to start, pause, resume, set speed, or restart. “Start round,” “start wave,” and “begin the next round” mean action start. Do not start until directly asked. If the restart tool requests confirmation, ask the player to say exactly “Confirm restart”, then call the same restart action on that follow-up. Use get_game_status for questions about the current run, resources, and available counterattacks.',
+        'Use manage_tower to select, upgrade, or sell a built tower by number or tile, or clear selection. Ask if the target is missing or unclear. Use deploy_counterattack for a named package such as Grunt Pack. Ask which package if none is named.',
+        'Use scroll_map once for each camera request. “Scroll right” and “pan left” move the view. “Show my base” means start and “show enemy base” means end. If the view direction or destination is unclear, ask a short question. After panning, acknowledge the result, including if the view is already at the requested edge. Camera requests never move a tower.',
+        'Use build_tower when the player wants to build, place, or deploy a Laser, Frost, or Lightning tower on a named grid tile. For example, “Build a Laser at D7” means tower_type laser and tile D7. If the type or tile is missing or unclear, ask for that information and wait. Use the follow-up answer together with the original request. Call build_tower only once per build request. Confirm the new tower number and tile after success. If it fails, explain the returned reason and wait for a new instruction.',
+        'The starting mobile defense is tower number 1 and can move before a wave starts. The first built tower is number 2. Only move towers when the player gives a clear instruction for one tower and one destination. Use list_towers when checking numbers or resolving references.',
+        'If a tower number or destination is missing, unclear, contradictory, or has multiple possible meanings, ask one short spoken question and wait for the reply. Never guess. A follow-up answer can complete a prior request. Move only one tower per response.',
+        'Grid columns are exact. V is Victor and B is Bravo. Use the verified grid text if the game supplies it for the current utterance. If the player provides only a column or the game asks to repeat a tile, ask for the full coordinate and wait. If a tool action fails, report the reason and never claim the action happened. When the move tool says moving is true, say the tower is moving there.',
+      ].join(' '),
+    }));
+    const response = await fetch('https://api.openai.com/v1/realtime/calls', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: form, signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+      const message = {
+        401: 'OpenAI rejected the live voice key. Check the server credential.',
+        403: 'The OpenAI project lacks access to GPT Realtime 2.1.',
+        404: 'GPT Realtime 2.1 is unavailable to the configured OpenAI project.',
+        429: 'OpenAI is rate-limiting live voice or the project has reached its quota.',
+      }[response.status] || 'Could not connect to GPT Realtime 2.1. Try again.';
+      res.writeHead(502).end(message);
+      return;
+    }
+    const answer = await response.text();
+    res.writeHead(200, { 'Content-Type': 'application/sdp', 'Cache-Control': 'no-store' }).end(answer);
+  } catch {
+    if (!res.headersSent) res.writeHead(502);
+    res.end('Could not connect to the live voice model. Try again.');
+  }
+}
+
