@@ -18,7 +18,7 @@ import { PLAYER_TOWER_TYPES, type GameState, type TowerMoveDirection, type Playe
 import { useGameLoop } from './hooks/useGameLoop';
 import { colIndexToLetter, parseVoiceCommand, type VoiceCommand, useVoiceController } from './hooks/useVoiceController';
 import { useLiveVoice } from './hooks/useLiveVoice';
-import { colLetterToIndex, ENGLISH_REPEAT, isLatinTranscript, liveTileIssue } from './game/voiceCommands';
+import { colLetterToIndex, ENGLISH_REPEAT, isLatinTranscript, liveTileIssue, readSpokenTiles } from './game/voiceCommands';
 
 const MAX_CAM_X = MAP_W - VIEWPORT_W;
 const MAP_SCROLL_STEP = CELL_SIZE * 8;
@@ -159,8 +159,7 @@ export default function App() {
     commit({ ...state, selectedTowerId: null, selectedTowerType: null });
   }, [commit]);
 
-  const restartPending = useRef(false);
-  const latestLiveWords = useRef('');
+  const restartPending = useRef<{ turn?: number } | null>(null);
 
   const selectBuild = useCallback((type: PlayerTowerType, toggle = true) => {
     const state = stateRef.current;
@@ -288,8 +287,7 @@ export default function App() {
   }, [commit]);
 
   const restart = useCallback(() => {
-    restartPending.current = false;
-    latestLiveWords.current = '';
+    restartPending.current = null;
     setHeard('');
     setFeedback(null);
     hoveredCellRef.current = null;
@@ -422,19 +420,23 @@ export default function App() {
   }, [report]);
 
   const voice = useVoiceController(handleCommand, onTranscript);
-  const recordLiveWords = (text: string) => {
-    latestLiveWords.current = text.trim().toLowerCase().replace(/[.!?]+$/, '');
-    if (restartPending.current && latestLiveWords.current !== 'confirm restart') restartPending.current = false;
+  const recordLiveWords = (text: string, turn: number) => {
+    const words = text.toLowerCase().replace(/[.!?,]+$/, '');
+    if (restartPending.current && restartPending.current.turn !== turn && words && !'confirm restart'.startsWith(words)) {
+      restartPending.current = null;
+    }
     setHeard(text);
     setFeedback(null);
   };
-  const runLiveTool = (name: string, input: unknown, referenceTiles: readonly string[]) => {
+  const runLiveTool = (name: string, input: unknown, referenceTranscript: string, referenceTurn?: number) => {
+    const referenceTiles = readSpokenTiles(referenceTranscript);
     const state = stateRef.current;
     const args = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
     const clarifyTile = (tile: string | null) => {
       const question = liveTileIssue(tile, referenceTiles);
       return question ? { ...report(question, false), needs_clarification: true } : null;
     };
+    if (name !== 'control_match' || args.action !== 'restart') restartPending.current = null;
     if (name === 'start_wave') return startNextWave();
     if (name === 'get_game_status') return {
       phase: state.phase, wave: state.wave, speed: state.gameSpeed, gold: state.gold, attack_energy: state.offenseResource,
@@ -455,12 +457,12 @@ export default function App() {
         case 'speed': return setSpeed(typeof args.speed === 'number' ? args.speed : 0);
         case 'restart':
           if (state.phase === 'menu') return report('Say “Play demo” to open the battlefield.', false);
-          if (restartPending.current && latestLiveWords.current === 'confirm restart') {
+          if (restartPending.current && referenceTurn !== undefined && restartPending.current.turn !== referenceTurn
+            && referenceTranscript.toLowerCase().replace(/[.!?,]+$/, '') === 'confirm restart') {
             restart();
             return report('New run ready. Wave 1 is ready to start.');
           }
-          restartPending.current = true;
-          latestLiveWords.current = '';
+          restartPending.current = { turn: referenceTurn };
           return report('Restarting discards your current progress. Say “Confirm restart” to continue.');
         default: return report('Choose play, start, pause, resume, speed, or restart.', false);
       }
@@ -551,7 +553,7 @@ export default function App() {
   const matchEnded = snapshot.phase === 'game_over' || snapshot.phase === 'victory';
   useEffect(() => {
     if (matchEnded && isListening) stopListening();
-    if (live.status === 'idle') restartPending.current = false;
+    if (live.status === 'idle') restartPending.current = null;
   }, [isListening, live.status, matchEnded, stopListening]);
 
   const runTypedCommand = useCallback((text: string) => {

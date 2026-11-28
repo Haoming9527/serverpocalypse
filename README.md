@@ -26,7 +26,7 @@ numbers until sold or destroyed.
 If you leave something out, the agent asks a short question. Answer directly
 without repeating the original request. The panel displays the spoken reply.
 
-The live agent uses GPT Realtime 2.1. Set `OPENAI_API_KEY` in `.env.local` for
+The live agent uses GPT-Live-1.1. Set `OPENAI_API_KEY` in `.env.local` for
 Vite or in the Vercel project environment. Existing `VITE_OPENAI_API_KEY`
 settings also work as a server-only fallback. Use localhost or HTTPS. Restrict
 access to deployments with a live key because visitors can start billable sessions.

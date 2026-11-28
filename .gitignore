@@ -7,3 +7,5 @@ dist/
 *.local
 
 docs/img/*
+.demo-work
+*.mp4

@@ -21,6 +21,19 @@ const examples = [
   ['Start wave', 'Starts the next enemy wave'],
 ];
 
+function MicLevelMeter({ level }: { level: number }) {
+  const percent = Math.round(Math.min(1, Math.max(0, level)) * 100);
+  return (
+    <div className="mic-level" role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+      <span className="mic-level-label" aria-hidden="true">Mic input</span>
+      <span className="mic-level-track" aria-hidden="true">
+        <span className="mic-level-fill" style={{ width: `${percent}%` }} />
+      </span>
+      <span className="mic-level-value" aria-hidden="true">{percent}%</span>
+    </div>
+  );
+}
+
 export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled, compact = false }: VoicePanelProps) {
   const [text, setText] = useState('');
   const { isListening, isSupported, lastError, liveTranscript, voicePhase, startListening, stopListening } = voice;
@@ -40,15 +53,19 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled, c
       <span className="mic-icon" aria-hidden="true" /> {live.status === 'connecting' ? 'Cancel connection' : liveActive ? 'End live voice' : 'Talk to live agent'}
     </button>
   );
+  const micMeter = live.status === 'listening' && live.micLevel !== null && <MicLevelMeter level={live.micLevel} />;
+  const stopSpeakingHint = live.status === 'listening' && <p className="readout-label">Say “Stop speaking” to end live voice.</p>;
 
   if (compact) return (
     <div className="launch-voice">
       {liveButton}
+      {micMeter}
       {(live.reply || live.error || live.status === 'listening') && (
         <p className={live.error ? 'voice-error' : 'readout-result'} role="status">
           {live.error || live.reply || 'Listening. Say “Play demo.”'}
         </p>
       )}
+      {stopSpeakingHint}
     </div>
   );
 
@@ -63,7 +80,11 @@ export function VoicePanel({ voice, live, heard, feedback, onSubmit, disabled, c
       </div>
 
       {liveButton}
-      <div className="readout-result" role="status">{live.reply || 'Try “Build a Laser at D7” or “Scroll right.”'}</div>
+      {micMeter}
+      {(live.reply || live.status !== 'listening') && (
+        <div className="readout-result" role="status">{live.reply || 'Try “Build a Laser at D7” or “Scroll right.”'}</div>
+      )}
+      {stopSpeakingHint}
       {live.error && <p className="voice-error" role="status">{live.error}</p>}
       <button
         className={isListening ? 'button mic-button mic-button--active' : 'button mic-button'}

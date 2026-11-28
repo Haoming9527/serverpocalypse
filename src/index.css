@@ -125,6 +125,24 @@ h3 { font-size: .875rem; font-weight: 700; }
 .mic-button { min-height: 40px; background: #183c4a; color: var(--cyan); border-color: #3b7889; }
 .mic-button--active { background: #294254; border-color: var(--cyan); }
 .mic-button .mic-icon { transform: scale(.75) translateY(-2px); }
+.mic-level {
+  display: grid; grid-template-columns: auto minmax(40px, 1fr) 4ch; align-items: center; gap: 7px;
+  color: var(--muted); font-size: .72rem;
+}
+.mic-level-label { white-space: nowrap; }
+.mic-level-track, .mic-level-fill { display: block; height: 7px; }
+.mic-level-track {
+  overflow: hidden; border-radius: 1px;
+  background: repeating-linear-gradient(90deg, #334b61 0 6px, transparent 6px 8px);
+}
+.mic-level-fill {
+  background: repeating-linear-gradient(90deg, var(--cyan) 0 6px, transparent 6px 8px);
+  transition: width 100ms linear;
+}
+.mic-level-value { color: var(--cyan); font: 600 .72rem var(--mono); text-align: right; }
+@media (prefers-reduced-motion: reduce) {
+  .mic-level-fill { transition: none; }
+}
 
 .voice-readout {
   min-height: 82px; padding: 8px 10px; border: 1px solid #2a4258; border-left: 2px solid var(--cyan);
@@ -208,6 +226,7 @@ kbd { display: inline-block; padding: 1px 4px; color: #b5c6d9; border: 1px solid
 .launch-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 19px; }
 .launch-button, .launch-voice > .mic-button { min-height: 46px; padding-inline: 17px; font-size: .94rem; }
 .launch-voice { max-width: min(270px, 100%); }
+.launch-voice > .mic-level { margin-top: 7px; }
 .launch-voice > p { margin-top: 7px; }
 .match-overlay {
   position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center;
